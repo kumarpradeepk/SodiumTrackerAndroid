@@ -23,8 +23,8 @@ class PinchRepository(context: Context) {
     var theme by mutableStateOf(prefs.getString("theme", "light") ?: "light")
         private set
     var palette by mutableStateOf(runCatching {
-        PalettePick.valueOf(prefs.getString("palette", PalettePick.OCEAN.name)!!)
-    }.getOrDefault(PalettePick.OCEAN))
+        PalettePick.valueOf(prefs.getString("palette", PalettePick.SALTY.name)!!)
+    }.getOrDefault(PalettePick.SALTY))
         private set
     var goalChoice by mutableStateOf(runCatching {
         GoalChoice.valueOf(prefs.getString("goalChoice", GoalChoice.FDA.name)!!)

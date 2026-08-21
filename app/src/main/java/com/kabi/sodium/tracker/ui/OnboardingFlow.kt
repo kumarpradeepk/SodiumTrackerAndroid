@@ -2,6 +2,7 @@ package com.kabi.sodium.tracker.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
+import android.content.Context
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
@@ -101,7 +102,12 @@ fun OnboardingFlow(repository: PinchRepository, ui: UiState) {
                 modifier = Modifier.fillMaxSize(),
             ) { visibleStep ->
                 when (visibleStep) {
-                    0 -> WelcomeStep(onNext = { step++ }, onSkip = { repository.finishOnboarding(); ui.replayOnboarding = false; activity?.refreshReminders() })
+                    0 -> WelcomeStep(onNext = { step++ }, onSkip = {
+                        if (!repository.hasOnboarded) repository.updateNotificationsEnabled(false)
+                        repository.finishOnboarding()
+                        ui.replayOnboarding = false
+                        activity?.refreshReminders()
+                    })
                     1 -> ChoiceStep(
                         title = "Why count sodium?",
                         subtitle = "So Pinch knows how to help — and what to suggest.",
@@ -148,8 +154,14 @@ fun OnboardingFlow(repository: PinchRepository, ui: UiState) {
                             activity?.refreshReminders()
                             step++
                         },
-                        // Not a refusal yet — the in-app cadence gets its turn.
-                        onLater = { step++ },
+                        onLater = {
+                            repository.updateNotificationsEnabled(false)
+                            activity?.getSharedPreferences("pinch", Context.MODE_PRIVATE)?.edit()
+                                ?.putLong("nudgeLastAskDay", PinchFormat.startOfDay(System.currentTimeMillis()))
+                                ?.apply()
+                            activity?.refreshReminders()
+                            step++
+                        },
                     )
                     7 -> FastLoggingStep { step++ }
                     else -> AllSetStep(repository) {
@@ -161,7 +173,7 @@ fun OnboardingFlow(repository: PinchRepository, ui: UiState) {
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = step > 0,
+                visible = step > 0 && step != 6,
                 enter = fadeIn(tween(180)),
                 exit = fadeOut(tween(120)),
                 modifier = Modifier.align(Alignment.TopStart).zIndex(10f),
@@ -177,7 +189,9 @@ fun OnboardingFlow(repository: PinchRepository, ui: UiState) {
                 }
             }
         }
-        OnboardingProgress(step, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp))
+        if (step != 6) {
+            OnboardingProgress(step, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp))
+        }
     }
 }
 
