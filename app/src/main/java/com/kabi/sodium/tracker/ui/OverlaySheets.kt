@@ -4,8 +4,8 @@ import android.content.Intent
 import android.net.Uri
 import androidx.activity.compose.LocalActivity
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.spring
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.border
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -44,7 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.graphicsLayer
+import com.kabi.sodium.tracker.billing.PlanOffer
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
@@ -107,7 +107,7 @@ fun CalendarSheet(repository: PinchRepository, ui: UiState) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NudgesSheet(repository: PinchRepository, ui: UiState) {
+fun NudgesSheet(repository: PinchRepository, ui: UiState, isPremium: Boolean) {
     val p = LocalPinchPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
@@ -123,7 +123,8 @@ fun NudgesSheet(repository: PinchRepository, ui: UiState) {
                     Icon(Icons.Rounded.NotificationsOff, null, tint = p.ink3, modifier = Modifier.size(44.dp).background(p.sunk, CircleShape).padding(10.dp))
                     Text("Meal check-ins are off", color = p.ink, fontFamily = PinchDisplayFont, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.padding(top = 12.dp))
                     Text("Turn them on for quiet reminders at breakfast, lunch, and dinner.", color = p.ink3, fontFamily = PinchBodyFont, fontSize = 12.5.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 5.dp))
-                    PinchPrimaryButton("Turn on check-ins", {
+                    PinchPrimaryButton(if (isPremium) "Turn on check-ins" else "Unlock reminders with Plus", {
+                        if (!isPremium) { ui.requirePlus(PlusReason.REMINDERS); return@PinchPrimaryButton }
                         repository.updateNotificationsEnabled(true)
                         activity?.requestNotificationPermission()
                         activity?.refreshReminders()
@@ -132,9 +133,9 @@ fun NudgesSheet(repository: PinchRepository, ui: UiState) {
             } else {
                 SectionKicker("TODAY’S CHECK-INS", Modifier.padding(top = 18.dp, bottom = 8.dp))
                 PinchCard(Modifier.fillMaxWidth()) {
-                    NudgeRow("Breakfast", "8:00 AM", repository.breakfastReminder) { repository.updateBreakfastReminder(it); activity?.refreshReminders() }
-                    NudgeRow("Lunch", "12:30 PM", repository.lunchReminder) { repository.updateLunchReminder(it); activity?.refreshReminders() }
-                    NudgeRow("Dinner", "6:30 PM", repository.dinnerReminder) { repository.updateDinnerReminder(it); activity?.refreshReminders() }
+                    NudgeRow("Breakfast", "8:00 AM", repository.breakfastReminder) { if (it && !isPremium) ui.requirePlus(PlusReason.REMINDERS) else { repository.updateBreakfastReminder(it); activity?.refreshReminders() } }
+                    NudgeRow("Lunch", "12:30 PM", repository.lunchReminder) { if (it && !isPremium) ui.requirePlus(PlusReason.REMINDERS) else { repository.updateLunchReminder(it); activity?.refreshReminders() } }
+                    NudgeRow("Dinner", "6:30 PM", repository.dinnerReminder) { if (it && !isPremium) ui.requirePlus(PlusReason.REMINDERS) else { repository.updateDinnerReminder(it); activity?.refreshReminders() } }
                 }
                 SectionKicker("RECENT", Modifier.padding(top = 18.dp, bottom = 8.dp))
                 PinchCard(Modifier.fillMaxWidth(), androidx.compose.foundation.layout.PaddingValues(15.dp)) {
@@ -169,48 +170,77 @@ private fun NudgeRow(name: String, time: String, checked: Boolean, onChange: (Bo
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun PaywallSheet(billing: BillingManager, ui: UiState) {
+fun PaywallSheet(billing: BillingManager, ui: UiState, introduction: String? = null, reason: PlusReason? = null) {
+    fun dismiss() {
+        if (reason != null) ui.plusReason = null else ui.overlay = null
+    }
     val p = LocalPinchPalette.current
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val context = LocalContext.current
     val activity = LocalActivity.current as? MainActivity
-    var plan by remember { mutableStateOf(PlusPlan.YEARLY) }
+    androidx.compose.runtime.LaunchedEffect(billing) {
+        if (!billing.isPremium) {
+            billing.reloadPlans()
+            kotlinx.coroutines.delay(1800)
+            if (!billing.isPremium && billing.availableOffers().isEmpty()) billing.reloadPlans()
+        }
+    }
+    val offers = remember(billing) { androidx.compose.runtime.derivedStateOf { billing.availableOffers() } }.value
+    var selectedPlan by remember { mutableStateOf(PlusPlan.YEARLY) }
+    val selected = offers.find { it.plan == selectedPlan } ?: offers.firstOrNull()
+    androidx.compose.runtime.LaunchedEffect(billing.isPremium, introduction) {
+        if (billing.isPremium && (introduction != null || reason != null)) dismiss()
+    }
 
-    ModalBottomSheet(onDismissRequest = { ui.overlay = null }, sheetState = sheetState, containerColor = p.card, contentColor = p.ink, scrimColor = p.scrim) {
+    ModalBottomSheet(onDismissRequest = { dismiss() }, sheetState = sheetState, containerColor = p.card, contentColor = p.ink, scrimColor = p.scrim) {
         Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(horizontal = 22.dp).padding(bottom = 30.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                if (introduction != null) {
+                    androidx.compose.material3.TextButton(onClick = { dismiss() }) {
+                        Text("Continue free", color = p.brand)
+                    }
+                }
                 Spacer(Modifier.weight(1f))
-                IconButton(onClick = { ui.overlay = null }, modifier = Modifier.background(p.chip, CircleShape)) { Icon(Icons.Rounded.Close, PinchLocalization.resolve("Close"), tint = p.ink2) }
+                IconButton(onClick = { dismiss() }, modifier = Modifier.background(p.chip, CircleShape)) { Icon(Icons.Rounded.Close, PinchLocalization.resolve("Close"), tint = p.ink2) }
             }
             Icon(Icons.Rounded.WorkspacePremium, null, tint = p.brand, modifier = Modifier.size(68.dp).background(p.brandSoft, RoundedCornerShape(22.dp)).padding(14.dp))
-            Text(if (billing.isPremium) "Pinch Plus is active" else "A little more Pinch", color = p.ink, fontFamily = PinchDisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = 28.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
-            Text(if (billing.isPremium) "Your four-week view, unlimited shelf, and export are ready." else "See the longer pattern, save every regular, and take your data with you.", color = p.ink2, fontFamily = PinchBodyFont, fontSize = 13.5.sp, lineHeight = 19.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 7.dp))
+            Text(if (billing.isPremium) "Pinch Plus is active" else reason?.title ?: "A little more Pinch", color = p.ink, fontFamily = PinchDisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = 28.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
+            Text(if (billing.isPremium) "Your four-week view, unlimited shelf, and export are ready." else reason?.detail ?: "Log one food per day free. Plus adds unlimited logging, food search and meal reminders.", color = p.ink2, fontFamily = PinchBodyFont, fontSize = 13.5.sp, lineHeight = 19.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 7.dp))
 
-            Column(Modifier.fillMaxWidth().padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                Perk("Four-week trends and calendar")
-                Perk("FatSecret food search and logging")
-                Perk("Unlimited custom shelf foods")
-                Perk("CSV export for every logged entry")
-                Perk("Sodium widget for your home screen")
-            }
-
+            if (introduction != null) Text(introduction, color = p.ink, textAlign = TextAlign.Center)
             if (!billing.isPremium) {
-                Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    PlanCard("Yearly", billing.price(PlusPlan.YEARLY) ?: "From Google Play", "BEST VALUE", plan == PlusPlan.YEARLY, Modifier.weight(1f)) { plan = PlusPlan.YEARLY }
-                    PlanCard("Monthly", billing.price(PlusPlan.MONTHLY) ?: "From Google Play", null, plan == PlusPlan.MONTHLY, Modifier.weight(1f)) { plan = PlusPlan.MONTHLY }
+                Column(Modifier.fillMaxWidth().padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    offers.forEach { offer ->
+                        PlanCard(offer, selected == offer, !billing.isPurchasing) { selectedPlan = offer.plan }
+                    }
+                    if (offers.any { it.savings != null }) {
+                        Text("Savings compare one year with 52 weekly payments at regular prices.", color = p.ink2, fontSize = 12.sp)
+                    }
+                    if (offers.isEmpty() && billing.loadingPlans) {
+                        Text("Checking Google Play for plans…", color = p.ink2)
+                    } else if (offers.isEmpty()) {
+                        androidx.compose.material3.TextButton(onClick = billing::reloadPlans) { Text("Reload plans") }
+                    }
                 }
                 billing.errorMessage?.let { Text(it, color = p.coral, fontFamily = PinchBodyFont, fontSize = 11.5.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 10.dp)) }
+                selected?.let { offer ->
+                    val renewal = if (offer.threeDayTrial) "After 3 days, renews at " else "Renews at "
+                    Text(renewal + offer.price + " until canceled.", color = p.ink2, fontSize = 13.sp,
+                        textAlign = TextAlign.Center, modifier = Modifier.padding(top = 12.dp))
+                }
                 PinchPrimaryButton(
                     when {
                         billing.isPurchasing -> "Opening Google Play…"
-                        billing.productDetails == null -> "Plans load from Google Play"
-                        else -> "Continue with ${if (plan == PlusPlan.YEARLY) "yearly" else "monthly"}"
+                        billing.loadingPlans -> "Loading plans…"
+                        selected == null -> "Plans unavailable"
+                        selected?.threeDayTrial == true -> "Start 3 free days"
+                        else -> "Subscribe for ${selected?.price}"
                     },
-                    { activity?.let { billing.purchase(it, plan) } },
+                    { selected?.let { offer -> activity?.let { billing.purchase(it, offer) } } },
                     Modifier.padding(top = 16.dp),
-                    enabled = !billing.isPurchasing && billing.productDetails != null,
+                    enabled = activity != null && !billing.loadingPlans && !billing.isPurchasing && selected != null,
                 )
-                Row(Modifier.padding(top = 14.dp).clickable { billing.refresh() }, verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.padding(top = 14.dp).clickable { billing.refresh(userRequested = true) }, verticalAlignment = Alignment.CenterVertically) {
                     Icon(Icons.Rounded.Restore, null, tint = p.brand, modifier = Modifier.size(17.dp))
                     Text("Restore purchases", color = p.brand, fontFamily = PinchBodyFont, fontWeight = FontWeight.Bold, fontSize = 12.5.sp, modifier = Modifier.padding(start = 6.dp))
                 }
@@ -221,7 +251,16 @@ fun PaywallSheet(billing: BillingManager, ui: UiState) {
                 }, Modifier.padding(top = 18.dp))
             }
 
-            Text("Google Play handles payment and renewal. Cancel anytime in Play subscriptions.", color = p.ink3, fontFamily = PinchBodyFont, fontSize = 10.5.sp, lineHeight = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
+            Column(Modifier.fillMaxWidth().padding(top = 18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Perk("Unlimited daily entries and meal reminders")
+                Perk("Four-week trends and calendar")
+                Perk("FatSecret food search and logging")
+                Perk("Unlimited custom shelf foods")
+                Perk("CSV export for every logged entry")
+                Perk("Sodium widget for your home screen")
+            }
+
+            Text("Cancel anytime in Google Play subscriptions.", color = p.ink3, fontFamily = PinchBodyFont, fontSize = 10.5.sp, lineHeight = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 14.dp))
             Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(18.dp)) {
                 Text("Google Play terms", color = p.ink3, fontFamily = PinchBodyFont, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, modifier = Modifier.clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/about/play-terms/"))) })
                 Text("Manage plans", color = p.ink3, fontFamily = PinchBodyFont, fontWeight = FontWeight.SemiBold, fontSize = 10.5.sp, modifier = Modifier.clickable { context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://play.google.com/store/account/subscriptions"))) })
@@ -240,18 +279,28 @@ private fun Perk(text: String) {
 }
 
 @Composable
-private fun PlanCard(title: String, price: String, badge: String?, selected: Boolean, modifier: Modifier, onClick: () -> Unit) {
+private fun PlanCard(offer: PlanOffer, selected: Boolean, enabled: Boolean, onClick: () -> Unit) {
     val p = LocalPinchPalette.current
-    val scale by animateFloatAsState(if (selected) 1f else .975f, spring(stiffness = 520f, dampingRatio = .78f), label = "plan scale")
+    val shape = RoundedCornerShape(18.dp)
     val marker by animateColorAsState(if (selected) p.brand else p.sunk, tween(220), label = "plan marker")
-    PinchCard(modifier.graphicsLayer { scaleX = scale; scaleY = scale }.clickable(onClick = onClick), androidx.compose.foundation.layout.PaddingValues(14.dp)) {
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.size(19.dp).background(marker, CircleShape), contentAlignment = Alignment.Center) {
-                if (selected) Icon(Icons.Rounded.Check, null, tint = p.onBrand, modifier = Modifier.size(13.dp))
-            }
-            badge?.let { Text(it, color = p.brand, fontFamily = PinchBodyFont, fontWeight = FontWeight.ExtraBold, fontSize = 8.sp, modifier = Modifier.padding(start = 7.dp).background(p.brandSoft, RoundedCornerShape(50)).padding(horizontal = 6.dp, vertical = 2.dp)) }
+    Row(Modifier.fillMaxWidth().background(if (selected) p.brandSoft else p.card, shape)
+        .border(if (selected) 2.dp else 1.dp, if (selected) p.brand else p.ink3, shape)
+        .selectable(selected = selected, enabled = enabled, role = androidx.compose.ui.semantics.Role.RadioButton, onClick = onClick)
+        .padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        Box(Modifier.size(21.dp).background(marker, CircleShape).border(1.dp, if (selected) p.brand else p.ink2, CircleShape), contentAlignment = Alignment.Center) {
+            if (selected) Icon(Icons.Rounded.Check, null, tint = p.onBrand, modifier = Modifier.size(15.dp))
         }
-        Text(title, color = p.ink, fontFamily = PinchBodyFont, fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.padding(top = 10.dp))
-        Text(price, color = if (price == "From Google Play") p.ink3 else p.brand, fontFamily = PinchDisplayFont, fontWeight = FontWeight.Bold, fontSize = if (price == "From Google Play") 13.sp else 18.sp, modifier = Modifier.padding(top = 2.dp))
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(if (offer.plan == PlusPlan.YEARLY) "Annual Plan" else "Weekly Plan",
+                    color = p.ink, fontWeight = FontWeight.Bold, fontSize = 16.sp, modifier = Modifier.weight(1f))
+                offer.savings?.let {
+                    Text("Save $it%", color = p.onBrand, fontSize = 12.sp, fontWeight = FontWeight.Bold,
+                        modifier = Modifier.background(p.brand, RoundedCornerShape(12.dp)).padding(horizontal = 9.dp, vertical = 4.dp))
+                }
+            }
+            Text(offer.price + (offer.equivalent?.let { " $it" } ?: ""), color = p.ink, fontWeight = FontWeight.Bold, fontSize = 18.sp, lineHeight = 24.sp)
+            Text(offer.terms, color = if (offer.threeDayTrial) p.brand else p.ink2, fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+        }
     }
 }
