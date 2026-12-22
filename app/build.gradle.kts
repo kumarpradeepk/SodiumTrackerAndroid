@@ -27,8 +27,8 @@ android {
         applicationId = "com.kabi.sodium.tracker"
         minSdk = 24
         targetSdk = 36
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.1"
 
         // Optional HTTPS proxy that keeps FatSecret credentials off-device.
         buildConfigField(
@@ -68,6 +68,7 @@ dependencies {
     implementation(libs.androidx.compose.material.icons.extended)
     implementation(libs.androidx.compose.ui.tooling.preview)
     implementation(libs.google.play.billing)
+    implementation("com.google.android.play:review:2.0.2")
     debugImplementation(libs.androidx.compose.ui.tooling)
     testImplementation(libs.junit)
     androidTestImplementation(libs.androidx.espresso.core)
