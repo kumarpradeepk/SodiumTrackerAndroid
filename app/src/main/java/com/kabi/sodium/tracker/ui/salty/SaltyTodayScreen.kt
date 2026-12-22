@@ -68,6 +68,7 @@ import com.kabi.sodium.tracker.data.PinchRepository
 import com.kabi.sodium.tracker.data.PinchTab
 import com.kabi.sodium.tracker.data.ResolvedEntry
 import com.kabi.sodium.tracker.ui.PinchOverlay
+import com.kabi.sodium.tracker.ui.PlusReason
 import com.kabi.sodium.tracker.ui.UiState
 import kotlinx.coroutines.delay
 import kotlin.math.abs
@@ -87,7 +88,7 @@ import kotlin.math.min
  * Spec: docs/superpowers/specs/2026-08-09-salty-dashboard-design.md §5, §8, §9
  */
 @Composable
-fun SaltyTodayScreen(repository: PinchRepository, ui: UiState, engine: SaltyEngine) {
+fun SaltyTodayScreen(repository: PinchRepository, ui: UiState, engine: SaltyEngine, isPremium: Boolean) {
     val s = LocalSalty.current
     val density = LocalDensity.current
     val screenWidth = LocalConfiguration.current.screenWidthDp.dp
@@ -183,7 +184,7 @@ fun SaltyTodayScreen(repository: PinchRepository, ui: UiState, engine: SaltyEngi
                     else (if (isToday) "mg over today" else "mg over that day"),
                     if (remaining >= 0) s.blue else s.amberText,
                 )
-                SaltyStatCard("${repository.weekStats().underCount} of 7", "days under budget this week", s.ink)
+                SaltyStatCard(repository.weekStats().let { "${it.underCount} of ${it.loggedDayCount}" }, "logged days under budget", s.ink)
             }
         }
 
@@ -218,11 +219,19 @@ fun SaltyTodayScreen(repository: PinchRepository, ui: UiState, engine: SaltyEngi
                         fits = SaltyModel.fits(food.mg, remaining, isToday),
                         enabled = isToday,
                         onPositioned = { chipCenters[food.id] = it },
-                        onTap = {
+                        onTap = tap@{
+                            if (!repository.canLog(day, isPremium)) {
+                                ui.requirePlus(PlusReason.DAILY)
+                                return@tap
+                            }
+                            if (!isPremium && food.id.startsWith(com.kabi.sodium.tracker.data.FatSecretService.ID_PREFIX)) {
+                                ui.requirePlus(PlusReason.SEARCH)
+                                return@tap
+                            }
                             val src = chipCenters[food.id] ?: ui.ringCenter
                             engine.spawnFly(src, ui.ringCenter, "+${PinchFormat.mg(food.mg)} mg") {
                                 applyAdd(repository, ui, engine, food.mg, remaining, day) {
-                                    repository.logFood(food, 1.0, Meal.auto(), day)
+                                    repository.logFood(food, 1.0, Meal.auto(), day, isPremium)
                                 }
                             }
                         },
@@ -579,6 +588,18 @@ private fun LoggedSection(
                                     PinchFormat.mg(resolved.totalMg),
                                     color = s.ink, fontSize = 15.sp, fontWeight = FontWeight.ExtraBold,
                                 )
+                                var moveMenu by remember(resolved.entry.id) { mutableStateOf(false) }
+                                Box {
+                                    androidx.compose.material3.TextButton(onClick = { moveMenu = true }) { Text("Move") }
+                                    androidx.compose.material3.DropdownMenu(expanded = moveMenu, onDismissRequest = { moveMenu = false }) {
+                                        Meal.entries.filter { it != resolved.entry.meal }.forEach { meal ->
+                                            androidx.compose.material3.DropdownMenuItem(
+                                                text = { Text(meal.label) },
+                                                onClick = { repository.moveEntry(resolved.entry.id, meal); moveMenu = false },
+                                            )
+                                        }
+                                    }
+                                }
                                 Text(
                                     "×", color = s.ink3, fontSize = 17.sp,
                                     modifier = Modifier
@@ -611,10 +632,10 @@ fun applyAdd(
     mg: Int,
     remainingBefore: Int,
     day: Long,
-    insert: () -> Unit,
+    insert: () -> Boolean,
 ) {
     val after = remainingBefore - mg
-    insert()
+    if (!insert()) { ui.requirePlus(PlusReason.DAILY); return }
     repository.entries.lastOrNull()?.let { ui.undoStack.add(it.id) }
 
     engine.impulse(pulseDv = 2.4)
