@@ -12,9 +12,12 @@ import java.util.Calendar
 import java.util.Locale
 import java.util.UUID
 
-class PinchRepository(context: Context) {
+class PinchRepository(
+    context: Context,
+    private val preferenceName: String = "pinch",
+) {
     private val appContext = context.applicationContext
-    private val prefs = appContext.getSharedPreferences("pinch", Context.MODE_PRIVATE)
+    private val prefs = appContext.getSharedPreferences(preferenceName, Context.MODE_PRIVATE)
 
     val entries = mutableStateListOf<LogEntry>()
     val customFoods = mutableStateListOf<CustomFood>()
@@ -34,7 +37,7 @@ class PinchRepository(context: Context) {
         private set
     var chatty by mutableStateOf(prefs.getBoolean("chatty", true))
         private set
-    var notificationsEnabled by mutableStateOf(prefs.getBoolean("notif", true))
+    var notificationsEnabled by mutableStateOf(prefs.getBoolean("notif", false))
         private set
     var breakfastReminder by mutableStateOf(prefs.getBoolean("mealRemBreakfast", true))
         private set
@@ -119,10 +122,17 @@ class PinchRepository(context: Context) {
 
     fun totalOn(day: Long): Int = entriesOn(day).sumOf { it.totalMg }
 
+    fun canLog(day: Long, isPremium: Boolean): Boolean {
+        if (isPremium) return true
+        val key = PinchFormat.dayKey(day)
+        return PremiumAccessPolicy.allowsLog(isPremium, entries.any { PinchFormat.dayKey(it.loggedAt) == key })
+    }
+
     fun logFood(food: FoodItem, servings: Double, meal: Meal, day: Long, isPremium: Boolean = false): Boolean {
         if (food.id.startsWith(FatSecretService.ID_PREFIX) &&
             !PremiumAccessPolicy.allows(PremiumFeature.REMOTE_FOOD_LOGGING, isPremium)
         ) return false
+        if (!canLog(day, isPremium)) return false
         val stamp = timestampFor(day)
         val entry = if (food.id.startsWith("fs-") && customFoods.none { it.id == food.id }) {
             LogEntry(foodId = food.id, adhocName = food.name, adhocMg = food.mg, adhocServing = food.serving, servings = servings, meal = meal, loggedAt = stamp)
@@ -136,6 +146,7 @@ class PinchRepository(context: Context) {
 
     fun quickLog(name: String, mg: Int, meal: Meal, day: Long, pin: Boolean, isPremium: Boolean): Boolean {
         if (pin && !PremiumAccessPolicy.allows(PremiumFeature.UNLIMITED_CUSTOM_FOODS, isPremium, customFoods.size)) return false
+        if (!canLog(day, isPremium)) return false
         val stamp = timestampFor(day)
         if (pin) {
             val food = CustomFood(name = name.trim(), serving = "1 serving", mg = mg)
@@ -174,12 +185,47 @@ class PinchRepository(context: Context) {
         return true
     }
 
+    fun moveEntry(id: String, meal: Meal) {
+        val index = entries.indexOfFirst { it.id == id }
+        if (index < 0) return
+        entries[index] = entries[index].copy(meal = meal)
+        saveEntries()
+    }
+
+    fun moveShelfFood(index: Int, offset: Int) {
+        val target = index + offset
+        if (index !in customFoods.indices || target !in customFoods.indices) return
+        customFoods.add(target, customFoods.removeAt(index))
+        saveCustomFoods()
+    }
+
+    fun removeShelfFood(food: CustomFood) {
+        entries.forEachIndexed { index, entry ->
+            if (entry.foodId == food.id) {
+                entries[index] = entry.copy(foodId = null, adhocName = entry.adhocName ?: food.name,
+                    adhocMg = entry.adhocMg ?: food.mg, adhocServing = entry.adhocServing ?: food.serving)
+            }
+        }
+        saveEntries()
+        favoriteIds.remove(food.id)
+        saveFavorites()
+        customFoods.remove(food)
+        saveCustomFoods()
+    }
+
+    fun saveFavoriteMeal(name: String, ingredients: List<FoodItem>, premium: Boolean): Boolean {
+        val meal = CustomFood(name = name.trim(), serving = "1 meal", mg = ingredients.sumOf { it.mg })
+        if (!createFood(meal, premium)) return false
+        return toggleFavorite(meal.asFoodItem(), premium)
+    }
+
     fun deleteEntry(id: String) {
         entries.removeAll { it.id == id }
         saveEntries()
     }
 
     fun logAgain(resolved: ResolvedEntry, isPremium: Boolean = false): Boolean {
+        if (!canLog(System.currentTimeMillis(), isPremium)) return false
         val cameFromRemoteSearch = resolved.entry.foodId?.startsWith(FatSecretService.ID_PREFIX) == true ||
             resolved.entry.adhocServing != null
         if (cameFromRemoteSearch &&
@@ -232,12 +278,14 @@ class PinchRepository(context: Context) {
     fun weekStats(endOffset: Int = 0): WeekStats {
         val dates = ((endOffset - 6)..endOffset).map { PinchFormat.day(it) }
         val totals = dates.map(::totalOn)
-        val elapsed = dates.zip(totals).filterNot { PinchFormat.dayKey(it.first) == PinchFormat.dayKey(System.currentTimeMillis()) }
+        val logged = dates.zip(totals).filter { entriesOn(it.first).isNotEmpty() }
+        val elapsed = logged.filterNot { PinchFormat.dayKey(it.first) == PinchFormat.dayKey(System.currentTimeMillis()) }
         return WeekStats(
             dayTotals = totals,
             dayDates = dates,
-            average = totals.sum().toDouble() / 7.0,
-            underCount = totals.count { it <= goal },
+            average = totals.sum().toDouble() / logged.size.coerceAtLeast(1),
+            loggedDayCount = logged.size,
+            underCount = logged.count { it.second <= goal },
             lightestDate = elapsed.minByOrNull { it.second }?.first,
         )
     }
