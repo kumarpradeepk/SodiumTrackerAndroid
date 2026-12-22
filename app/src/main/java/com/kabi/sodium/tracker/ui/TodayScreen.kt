@@ -58,7 +58,7 @@ import com.kabi.sodium.tracker.data.ResolvedEntry
 import com.kabi.sodium.tracker.data.toastLine
 
 @Composable
-fun TodayScreen(repository: PinchRepository, ui: UiState) {
+fun TodayScreen(repository: PinchRepository, ui: UiState, isPremium: Boolean) {
     val p = LocalPinchPalette.current
     val day = ui.selectedDay()
     val rows = repository.entriesOn(day)
@@ -157,14 +157,14 @@ fun TodayScreen(repository: PinchRepository, ui: UiState) {
 
         Row(Modifier.fillMaxWidth().padding(top = 18.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             StatCard(if (remaining >= 0) PinchFormat.mg(remaining) else "−${PinchFormat.mg(-remaining)}", if (remaining >= 0) if (isToday) "mg left today" else "mg was left over" else "mg over budget", p.remaining(remaining, percent))
-            StatCard("${repository.weekStats().underCount} of 7", "days under budget this week")
+            StatCard(repository.weekStats().let { "${it.underCount} of ${it.loggedDayCount}" }, "logged days under budget")
         }
 
         SectionKicker("USUAL SUSPECTS", Modifier.padding(top = 22.dp, bottom = 10.dp))
         Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FoodCatalog.usualSuspects.mapNotNull(FoodCatalog::builtIn).forEach { food ->
                 Row(
-                    Modifier.background(p.card, RoundedCornerShape(50)).clip(RoundedCornerShape(50)).clickable { quickAdd(repository, ui, food, day) }
+                    Modifier.background(p.card, RoundedCornerShape(50)).clip(RoundedCornerShape(50)).clickable { quickAdd(repository, ui, food, day, isPremium) }
                         .padding(horizontal = 11.dp, vertical = 9.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
@@ -191,7 +191,7 @@ fun TodayScreen(repository: PinchRepository, ui: UiState) {
                 Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Meal.entries.forEach { meal ->
                         val mealRows = rows.filter { it.entry.meal == meal }
-                        if (mealRows.isNotEmpty()) MealCard(repository, ui, meal, mealRows)
+                        if (mealRows.isNotEmpty()) MealCard(repository, ui, meal, mealRows, isPremium)
                     }
                 }
             }
@@ -199,13 +199,13 @@ fun TodayScreen(repository: PinchRepository, ui: UiState) {
     }
 }
 
-private fun quickAdd(repository: PinchRepository, ui: UiState, food: FoodItem, day: Long) {
-    repository.logFood(food, 1.0, Meal.auto(), day)
+private fun quickAdd(repository: PinchRepository, ui: UiState, food: FoodItem, day: Long, isPremium: Boolean) {
+    if (!repository.logFood(food, 1.0, Meal.auto(), day, isPremium)) { ui.requirePlus(PlusReason.DAILY); return }
     ui.showToast("${food.name}, ${PinchFormat.mg(food.mg)} mg", toastLine(food.mg))
 }
 
 @Composable
-private fun MealCard(repository: PinchRepository, ui: UiState, meal: Meal, rows: List<ResolvedEntry>) {
+private fun MealCard(repository: PinchRepository, ui: UiState, meal: Meal, rows: List<ResolvedEntry>, isPremium: Boolean) {
     val p = LocalPinchPalette.current
     PinchCard(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
@@ -226,7 +226,7 @@ private fun MealCard(repository: PinchRepository, ui: UiState, meal: Meal, rows:
                 }
                 Text(PinchFormat.mg(resolved.totalMg), color = p.tone(resolved.totalMg), fontFamily = PinchBodyFont, fontWeight = FontWeight.Bold, fontSize = 14.sp)
                 IconButton(onClick = {
-                    repository.logAgain(resolved)
+                    if (!repository.logAgain(resolved, isPremium)) { ui.requirePlus(PlusReason.DAILY); return@IconButton }
                     ui.showToast("${resolved.name} logged again", "Added to today’s ${Meal.auto().label.lowercase()}.")
                 }, modifier = Modifier.size(32.dp)) {
                     Icon(Icons.Rounded.Replay, PinchLocalization.resolve("Log again"), tint = p.brand, modifier = Modifier.size(17.dp).background(p.brandSoft, CircleShape).padding(2.dp))
