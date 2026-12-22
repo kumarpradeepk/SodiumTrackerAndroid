@@ -2,9 +2,15 @@ package com.kabi.sodium.tracker.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalActivity
-import android.content.Context
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.KeyboardType
+import com.kabi.sodium.tracker.data.Meal
+import com.kabi.sodium.tracker.data.PinchTab
 import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.SizeTransform
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.spring
@@ -34,12 +40,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
-import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.FavoriteBorder
 import androidx.compose.material.icons.rounded.LocalDining
-import androidx.compose.material.icons.rounded.Scale
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Speed
 import androidx.compose.material3.Icon
@@ -64,20 +66,37 @@ import com.kabi.sodium.tracker.MainActivity
 import com.kabi.sodium.tracker.data.GoalChoice
 import com.kabi.sodium.tracker.data.Mood
 import com.kabi.sodium.tracker.data.PinchFormat
-import com.kabi.sodium.tracker.data.NudgeContext
 import com.kabi.sodium.tracker.data.PinchRepository
-import com.kabi.sodium.tracker.ui.nudge.NotificationsOnboardingScreen
 
 private data class OnboardingChoice(val id: String, val title: String, val subtitle: String)
 
-/** One more than the design's 8 because this flow keeps the fast-logging step. */
-const val ONBOARDING_STEPS = 9
+const val ONBOARDING_STEPS = 6
+
+internal fun plusRecommendation(repository: PinchRepository): String = when {
+    repository.onboardingWhy == "doctor" -> "Export your daily entries as a CSV for your next appointment."
+    repository.onboardingDiet == "work" -> "Search for restaurant foods and save your regular orders."
+    repository.onboardingDiet == "good" -> "Save your home recipes to an unlimited custom food shelf."
+    repository.onboardingWhy == "bp" -> "Compare four weeks of sodium totals against your daily budget."
+    else -> "See which foods and routines shape your month with four-week trends."
+}
 
 @Composable
-fun OnboardingFlow(repository: PinchRepository, ui: UiState) {
+fun OnboardingFlow(repository: PinchRepository, ui: UiState, premium: Boolean) {
     val p = LocalPinchPalette.current
     val activity = LocalActivity.current as? MainActivity
-    var step by remember(ui.replayOnboarding) { mutableIntStateOf(0) }
+    var step by rememberSaveable(ui.replayOnboarding) { mutableIntStateOf(0) }
+
+    fun finish(offer: Boolean) {
+        if (offer && !premium && !repository.hasOnboarded) {
+            ui.introOffer = true
+            ui.overlay = PinchOverlay.Paywall
+        }
+        repository.finishOnboarding()
+        ui.replayOnboarding = false
+        ui.tab = PinchTab.TODAY
+        ui.selectedOffset = 0
+        activity?.refreshReminders()
+    }
 
     BackHandler(enabled = step > 0 || ui.replayOnboarding) {
         if (step > 0) step-- else ui.replayOnboarding = false
@@ -102,12 +121,7 @@ fun OnboardingFlow(repository: PinchRepository, ui: UiState) {
                 modifier = Modifier.fillMaxSize(),
             ) { visibleStep ->
                 when (visibleStep) {
-                    0 -> WelcomeStep(onNext = { step++ }, onSkip = {
-                        if (!repository.hasOnboarded) repository.updateNotificationsEnabled(false)
-                        repository.finishOnboarding()
-                        ui.replayOnboarding = false
-                        activity?.refreshReminders()
-                    })
+                    0 -> WelcomeStep(onNext = { step = 1 }, onSkip = { finish(false) })
                     1 -> ChoiceStep(
                         title = "Why count sodium?",
                         subtitle = "So Pinch knows how to help — and what to suggest.",
@@ -119,66 +133,22 @@ fun OnboardingFlow(repository: PinchRepository, ui: UiState) {
                         ),
                         selected = repository.onboardingWhy,
                         onSelect = repository::updateOnboardingWhy,
-                        onNext = { step++ },
+                        onNext = { step = 2 },
+                        repository = repository,
                     )
-                    2 -> ChoiceStep(
-                        title = "How’s the plate lately?",
-                        subtitle = "No judgment — it just tunes Pinch’s tips.",
-                        choices = listOf(
-                            OnboardingChoice("work", "Could use some work", "Lots of takeout and quick fixes"),
-                            OnboardingChoice("mid", "Somewhere in the middle", "Trying, most days"),
-                            OnboardingChoice("good", "Pretty healthy", "Mostly home-cooked"),
-                        ),
-                        selected = repository.onboardingDiet,
-                        onSelect = repository::updateOnboardingDiet,
-                        onNext = { step++ },
-                    )
-                    3 -> BudgetStep(repository) { step++ }
-                    4 -> CheckinsStep(repository, activity) { step++ }
-                    5 -> LabelStep { step++ }
-                    6 -> NotificationsOnboardingScreen(
-                        context = NudgeContext(
-                            goal = repository.goal,
-                            consumed = 0,
-                            streak = 0,
-                            breakfastTime = "8:00 AM",
-                            lunchTime = "12:30 PM",
-                            dinnerTime = "6:30 PM",
-                        ),
-                        step = 7,
-                        totalSteps = ONBOARDING_STEPS,
-                        onBack = { step-- },
-                        onAllow = {
-                            repository.updateNotificationsEnabled(true)
-                            activity?.requestNotificationPermission()
-                            activity?.refreshReminders()
-                            step++
-                        },
-                        onLater = {
-                            repository.updateNotificationsEnabled(false)
-                            activity?.getSharedPreferences("pinch", Context.MODE_PRIVATE)?.edit()
-                                ?.putLong("nudgeLastAskDay", PinchFormat.startOfDay(System.currentTimeMillis()))
-                                ?.apply()
-                            activity?.refreshReminders()
-                            step++
-                        },
-                    )
-                    7 -> FastLoggingStep { step++ }
-                    else -> AllSetStep(repository) {
-                        repository.finishOnboarding()
-                        ui.replayOnboarding = false
-                        activity?.refreshReminders()
-                    }
+                    2 -> BudgetStep(repository) { step = 3 }
+                    3 -> FirstLogStep(repository, premium) { step = 4 }
+                    else -> PreviewStep(repository, premium) { finish(true) }
                 }
             }
 
             androidx.compose.animation.AnimatedVisibility(
-                visible = step > 0 && step != 6,
+                visible = step > 0,
                 enter = fadeIn(tween(180)),
                 exit = fadeOut(tween(120)),
                 modifier = Modifier.align(Alignment.TopStart).zIndex(10f),
             ) {
-                IconButton(onClick = { step-- }, modifier = Modifier.padding(start = 10.dp, top = 6.dp).size(48.dp)) {
+                IconButton(onClick = { step = (step - 1).coerceAtLeast(0) }, modifier = Modifier.padding(start = 10.dp, top = 6.dp).size(48.dp)) {
                     Box(
                         Modifier.size(40.dp).shadow(2.dp, CircleShape, ambientColor = p.ink.copy(alpha = .04f), spotColor = p.ink.copy(alpha = .07f))
                             .background(p.sunk, CircleShape),
@@ -189,9 +159,7 @@ fun OnboardingFlow(repository: PinchRepository, ui: UiState) {
                 }
             }
         }
-        if (step != 6) {
-            OnboardingProgress(step, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp))
-        }
+        OnboardingProgress(step, Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 12.dp))
     }
 }
 
@@ -223,7 +191,7 @@ private fun WelcomeStep(onNext: () -> Unit, onSkip: () -> Unit) {
 }
 
 @Composable
-private fun ChoiceStep(title: String, subtitle: String, choices: List<OnboardingChoice>, selected: String, onSelect: (String) -> Unit, onNext: () -> Unit) {
+private fun ChoiceStep(title: String, subtitle: String, choices: List<OnboardingChoice>, selected: String, onSelect: (String) -> Unit, onNext: () -> Unit, repository: PinchRepository) {
     StepScaffold(title, subtitle, "Continue", selected.isNotBlank(), onNext) {
         Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
             choices.forEach { choice ->
@@ -232,6 +200,13 @@ private fun ChoiceStep(title: String, subtitle: String, choices: List<Onboarding
                         Text(choice.title, color = LocalPinchPalette.current.ink, fontFamily = PinchBodyFont, fontWeight = FontWeight.Bold, fontSize = 15.sp)
                         Text(choice.subtitle, color = LocalPinchPalette.current.ink3, fontFamily = PinchBodyFont, fontSize = 12.sp, modifier = Modifier.padding(top = 2.dp))
                     }
+                }
+            }
+            Text("Where do you eat most often? (Optional)", color = LocalPinchPalette.current.ink)
+            listOf("work" to "Eating out", "mid" to "A mix", "good" to "At home").forEach { (id, label) ->
+                val active = repository.onboardingDiet == id
+                ChoiceCard(active, { repository.updateOnboardingDiet(if (active) "" else id) }) {
+                    Text(label, color = LocalPinchPalette.current.ink)
                 }
             }
         }
@@ -270,61 +245,54 @@ private fun GoalChoiceCard(choice: GoalChoice, selected: GoalChoice, title: Stri
 }
 
 @Composable
-private fun CheckinsStep(repository: PinchRepository, activity: MainActivity?, onNext: () -> Unit) {
-    StepScaffold("Gentle check-ins?", "Pinch can wave at mealtimes. Nothing pushy.", "Keep these check-ins", true, onNext) {
-        val p = LocalPinchPalette.current
-        Column {
-            Row(Modifier.fillMaxWidth().background(p.brandSoft, RoundedCornerShape(16.dp)).padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Meal check-ins", color = p.ink, fontFamily = PinchBodyFont, fontWeight = FontWeight.Bold, fontSize = 14.sp)
-                    Text("A gentle wave at the times below", color = p.ink3, fontFamily = PinchBodyFont, fontSize = 11.5.sp)
-                }
-                PinchSwitch(repository.notificationsEnabled) {
-                    repository.updateNotificationsEnabled(it)
-                    if (it) activity?.requestNotificationPermission()
-                }
+private fun FirstLogStep(repository: PinchRepository, premium: Boolean, onNext: () -> Unit) {
+    val p = LocalPinchPalette.current
+    var food by rememberSaveable { mutableStateOf("") }
+    var sodium by rememberSaveable { mutableStateOf("") }
+    val saved = repository.entries.isNotEmpty()
+    val mg = sodium.toIntOrNull()?.takeIf { it in 0..100000 }
+    val hint = when (repository.onboardingDiet) {
+        "work" -> "Use the sodium for your portion from the restaurant menu."
+        "good" -> "Enter the sodium for one serving of your recipe."
+        else -> "Use sodium in mg for the portion you ate."
+    }
+    val today = System.currentTimeMillis()
+    val remaining = repository.goal - repository.totalOn(today) - if (saved) 0 else mg ?: 0
+    StepScaffold(
+        if (saved) "Your food log" else "Log your first food",
+        if (saved) "Your entries are already saved." else hint,
+        if (saved) "Continue" else "Save to Today",
+        saved || (food.isNotBlank() && mg != null),
+        onNext = {
+            if (repository.entries.isEmpty() && mg != null && food.isNotBlank()) {
+                repository.quickLog(food, mg, Meal.auto(), System.currentTimeMillis(), false, false)
             }
-            AnimatedVisibility(repository.notificationsEnabled, enter = fadeIn(tween(220)), exit = fadeOut(tween(160))) {
-                PinchCard(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                    OnboardingReminder("Breakfast", "8:00 AM", repository.breakfastReminder) { repository.updateBreakfastReminder(it) }
-                    OnboardingReminder("Lunch", "12:30 PM", repository.lunchReminder) { repository.updateLunchReminder(it) }
-                    OnboardingReminder("Dinner", "6:30 PM", repository.dinnerReminder) { repository.updateDinnerReminder(it) }
-                }
-            }
+            onNext()
+        },
+    ) {
+        if (!saved) {
+            if (!premium) Text("Your first food each day is free. Plus unlocks unlimited entries.", color = p.ink2)
+            OutlinedTextField(food, { food = it }, label = { Text("Food name") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            OutlinedTextField(sodium, { sodium = it }, label = { Text("Sodium (mg)") }, singleLine = true,
+                isError = sodium.isNotEmpty() && mg == null,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number), modifier = Modifier.fillMaxWidth())
         }
+        Text(if (remaining >= 0) "$remaining mg remaining today" else "${-remaining} mg over budget",
+            color = p.brand, fontWeight = FontWeight.Bold, fontSize = 20.sp, modifier = Modifier.padding(top = 20.dp))
+        if (!saved) TextButton(onClick = onNext) { Text("Log later") }
     }
 }
 
 @Composable
-private fun OnboardingReminder(name: String, time: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    val p = LocalPinchPalette.current
-    Row(Modifier.fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(name, color = p.ink, fontFamily = PinchBodyFont, fontWeight = FontWeight.SemiBold, fontSize = 14.sp, modifier = Modifier.weight(1f))
-        Text(time, color = p.ink3, fontFamily = PinchBodyFont, fontSize = 12.sp, modifier = Modifier.padding(end = 8.dp))
-        PinchSwitch(checked, onChange)
-    }
-}
-
-@Composable
-private fun LabelStep(onNext: () -> Unit) {
-    val p = LocalPinchPalette.current
-    StepScaffold("Read either label unit", "Pinch stores sodium in milligrams, even when the label gives salt in grams.", "Got it", true, onNext) {
-        PinchCard(Modifier.fillMaxWidth(), androidx.compose.foundation.layout.PaddingValues(18.dp)) {
-            Icon(Icons.Rounded.Scale, null, tint = p.brand, modifier = Modifier.align(Alignment.CenterHorizontally).size(52.dp).background(p.brandSoft, CircleShape).padding(12.dp))
-            Text("1 g salt ≈ 393 mg sodium", color = p.ink, fontFamily = PinchDisplayFont, fontWeight = FontWeight.Bold, fontSize = 22.sp, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(top = 14.dp))
-            Text("Choose Sodium mg or Salt g in Quick log and New food. Pinch does the conversion before saving.", color = p.ink2, fontFamily = PinchBodyFont, fontSize = 12.5.sp, lineHeight = 17.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 8.dp))
-        }
-    }
-}
-
-@Composable
-private fun FastLoggingStep(onNext: () -> Unit) {
-    val p = LocalPinchPalette.current
-    StepScaffold("Logging stays quick", "Use the path that matches what’s in front of you.", "One more step", true, onNext) {
-        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Benefit(Icons.Rounded.Search, "Search the shelf", "Pick a serving and meal")
-            Benefit(Icons.Rounded.Add, "Quick log", "Enter the number from a label")
-            Benefit(Icons.Rounded.FavoriteBorder, "Pin regulars", "Keep everyday foods one tap away")
+private fun PreviewStep(repository: PinchRepository, premium: Boolean, onNext: () -> Unit) {
+    val showOffer = !premium && !repository.hasOnboarded
+    StepScaffold("Your progress with Plus", plusRecommendation(repository),
+        if (showOffer) "See Plus plans" else "Open my tracker", true, onNext) {
+        Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            SectionKicker("EXAMPLES")
+            Benefit(Icons.Rounded.Speed, "Four-week trends", "Daily average by week: 1,900 · 1,850 · 1,720 · 1,800 mg")
+            Benefit(Icons.Rounded.Search, "Food search", "Search for tomato soup and adjust the serving.")
+            Benefit(Icons.Rounded.LocalDining, "CSV export", "Lunch · Tomato soup · 420 mg")
         }
     }
 }
@@ -340,41 +308,6 @@ private fun Benefit(icon: androidx.compose.ui.graphics.vector.ImageVector, title
                 Text(subtitle, color = p.ink3, fontFamily = PinchBodyFont, fontSize = 11.5.sp)
             }
         }
-    }
-}
-
-@Composable
-private fun AllSetStep(repository: PinchRepository, onFinish: () -> Unit) {
-    val p = LocalPinchPalette.current
-    Column(Modifier.fillMaxSize().padding(horizontal = 28.dp).padding(top = 42.dp, bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-        Column(Modifier.weight(1f).verticalScroll(rememberScrollState()), horizontalAlignment = Alignment.CenterHorizontally) {
-            PinchMascot(Mood.OK, Modifier.size(128.dp))
-            Text("You’re all set", color = p.ink, fontFamily = PinchDisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = 32.sp, modifier = Modifier.padding(top = 16.dp))
-            Text("A clean page, a clear number, and Pinch beside you.", color = p.ink2, fontFamily = PinchBodyFont, fontSize = 14.sp, textAlign = TextAlign.Center, modifier = Modifier.padding(top = 7.dp))
-            PinchCard(Modifier.fillMaxWidth().padding(top = 20.dp), androidx.compose.foundation.layout.PaddingValues(16.dp)) {
-                SummaryRow("Daily budget", "${PinchFormat.mg(repository.goal)} mg")
-                SummaryRow("Why", onboardingWhyLabel(repository.onboardingWhy))
-                SummaryRow("Check-ins", listOf(repository.breakfastReminder, repository.lunchReminder, repository.dinnerReminder).count { it }.toString())
-            }
-        }
-        PinchPrimaryButton("Start tracking", onFinish, Modifier.padding(top = 16.dp))
-    }
-}
-
-private fun onboardingWhyLabel(id: String): String = when (id) {
-    "doctor" -> "Doctor recommended"
-    "bp" -> "Blood pressure"
-    "healthy" -> "Healthy lifestyle"
-    "curious" -> "Curious"
-    else -> "Just keeping count"
-}
-
-@Composable
-private fun SummaryRow(label: String, value: String) {
-    val p = LocalPinchPalette.current
-    Row(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
-        Text(label, color = p.ink3, fontFamily = PinchBodyFont, fontSize = 12.5.sp, modifier = Modifier.weight(1f))
-        Text(value, color = p.ink, fontFamily = PinchBodyFont, fontWeight = FontWeight.Bold, fontSize = 12.5.sp)
     }
 }
 
