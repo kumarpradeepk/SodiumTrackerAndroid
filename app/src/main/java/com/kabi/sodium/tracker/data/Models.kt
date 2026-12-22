@@ -25,7 +25,7 @@ enum class SodiumInputUnit { SODIUM_MILLIGRAMS, SALT_GRAMS }
 enum class FoodCategory { BREAKFAST, MEAL, SNACK, PANTRY, DRINK, FRESH, CUSTOM }
 enum class PinchTab { TODAY, TRENDS, AWARDS, SETTINGS }
 enum class TrendsMode { WEEK, MONTH }
-enum class PlusPlan { YEARLY, MONTHLY }
+enum class PlusPlan { YEARLY, WEEKLY }
 enum class PalettePick { SALTY, OCEAN, SAGE, IRIS }
 
 data class FoodItem(
@@ -110,7 +110,9 @@ enum class PremiumFeature {
 }
 
 object PremiumAccessPolicy {
-    const val FREE_CUSTOM_FOOD_LIMIT = 3
+    const val FREE_CUSTOM_FOOD_LIMIT = 1
+
+    fun allowsLog(isPremium: Boolean, alreadyLogged: Boolean) = isPremium || !alreadyLogged
 
     fun allows(feature: PremiumFeature, isPremium: Boolean, customFoodCount: Int = 0): Boolean {
         if (isPremium) return true
@@ -146,6 +148,7 @@ data class WeekStats(
     val dayTotals: List<Int>,
     val dayDates: List<Long>,
     val average: Double,
+    val loggedDayCount: Int,
     val underCount: Int,
     val lightestDate: Long?,
 )
