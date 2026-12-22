@@ -52,7 +52,7 @@ class PinchPolicyTests {
     @Test
     fun freeCustomFoodLimitMatchesIOS() {
         assertTrue(PremiumAccessPolicy.allows(PremiumFeature.UNLIMITED_CUSTOM_FOODS, false, 0))
-        assertTrue(PremiumAccessPolicy.allows(PremiumFeature.UNLIMITED_CUSTOM_FOODS, false, 2))
+        assertFalse(PremiumAccessPolicy.allows(PremiumFeature.UNLIMITED_CUSTOM_FOODS, false, 1))
         assertFalse(PremiumAccessPolicy.allows(PremiumFeature.UNLIMITED_CUSTOM_FOODS, false, 3))
         assertTrue(PremiumAccessPolicy.allows(PremiumFeature.UNLIMITED_CUSTOM_FOODS, true, 500))
     }
@@ -71,5 +71,11 @@ class PinchPolicyTests {
         assertEquals(Meal.LUNCH, Meal.auto(11))
         assertEquals(Meal.DINNER, Meal.auto(15))
         assertEquals(Meal.SNACKS, Meal.auto(21))
+    }
+
+    @Test fun dailyLimitNeverBlocksSubscribers() {
+        assertTrue(PremiumAccessPolicy.allowsLog(false, false))
+        assertFalse(PremiumAccessPolicy.allowsLog(false, true))
+        assertTrue(PremiumAccessPolicy.allowsLog(true, true))
     }
 }
