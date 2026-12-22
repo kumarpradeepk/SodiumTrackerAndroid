@@ -77,7 +77,7 @@ fun TrendsScreen(repository: PinchRepository, billing: BillingManager, ui: UiSta
             listOf(TrendsMode.WEEK to "Week", TrendsMode.MONTH to if (billing.isPremium) "4 weeks" else "4 weeks (Plus)"),
             shownMode,
             { mode ->
-                if (mode == TrendsMode.MONTH && !billing.isPremium) ui.overlay = PinchOverlay.Paywall
+                if (mode == TrendsMode.MONTH && !billing.isPremium) ui.requirePlus(PlusReason.TRENDS)
                 else requestedMode = mode
             },
             Modifier.padding(top = 16.dp),
@@ -103,6 +103,13 @@ fun TrendsScreen(repository: PinchRepository, billing: BillingManager, ui: UiSta
 private fun WeekContent(repository: PinchRepository, ui: UiState, endOffset: Int, setEndOffset: (Int) -> Unit) {
     val p = LocalPinchPalette.current
     val stats = repository.weekStats(endOffset)
+    androidx.compose.runtime.LaunchedEffect(endOffset, ui.tab, ui.overlay) {
+        if (ui.tab == PinchTab.TRENDS && ui.overlay == null && endOffset < 0 &&
+            stats.loggedDayCount >= 2) {
+            kotlinx.coroutines.delay(2000)
+            ui.weeklyReviewReady = true
+        }
+    }
     val previous = repository.weekStats(endOffset - 7)
     val maxBar = max(repository.goal * 1.15, stats.dayTotals.maxOrNull()?.toDouble() ?: 1.0)
     val delta = if (previous.average > 0) (((stats.average - previous.average) / previous.average) * 100).toInt() else null
@@ -156,7 +163,7 @@ private fun WeekContent(repository: PinchRepository, ui: UiState, endOffset: Int
 
     Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         StatCard(PinchFormat.mg(stats.average.toInt()), "average mg / day")
-        StatCard("${stats.underCount} of 7", "days under budget")
+        StatCard("${stats.underCount} of ${stats.loggedDayCount}", "logged days under budget")
     }
     Row(Modifier.fillMaxWidth().padding(top = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         StatCard(stats.lightestDate?.let(PinchFormat::weekday) ?: "—", "lightest completed day")
