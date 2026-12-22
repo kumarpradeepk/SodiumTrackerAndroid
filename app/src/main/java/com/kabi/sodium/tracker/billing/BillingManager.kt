@@ -22,7 +22,7 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
     companion object {
         const val PLUS_PRODUCT_ID = "pinch_plus"
         const val YEARLY_BASE_PLAN_ID = "yearly"
-        const val MONTHLY_BASE_PLAN_ID = "monthly"
+        const val WEEKLY_BASE_PLAN_ID = "weekly"
     }
 
     private val billingClient = BillingClient.newBuilder(context.applicationContext)
@@ -39,27 +39,38 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
         private set
     var errorMessage by mutableStateOf<String?>(null)
         private set
-    var productDetails by mutableStateOf<ProductDetails?>(null)
+    private var productDetails by mutableStateOf<ProductDetails?>(null)
+
+    var loadingPlans by mutableStateOf(false)
         private set
+    private var connecting = false
 
     fun start() {
+        if (connecting) return
         if (billingClient.isReady) {
             isReady = true
+            if (productDetails == null) queryProduct()
             refresh()
             return
         }
+        connecting = true
+        loadingPlans = true
         billingClient.startConnection(object : BillingClientStateListener {
             override fun onBillingSetupFinished(result: BillingResult) {
+                connecting = false
                 isReady = result.responseCode == BillingClient.BillingResponseCode.OK
                 if (isReady) {
                     queryProduct()
                     refresh()
                 } else {
+                    loadingPlans = false
                     errorMessage = "Plans could not be loaded. Check Google Play and try again."
                 }
             }
 
             override fun onBillingServiceDisconnected() {
+                connecting = false
+                loadingPlans = false
                 isReady = false
             }
         })
@@ -67,7 +78,7 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
 
     fun stop() = billingClient.endConnection()
 
-    fun refresh(onFinished: (() -> Unit)? = null) {
+    fun refresh(userRequested: Boolean = false, onFinished: (() -> Unit)? = null) {
         if (!billingClient.isReady) {
             start()
             onFinished?.invoke()
@@ -78,26 +89,48 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
             .build()
         billingClient.queryPurchasesAsync(params) { result, purchases ->
             if (result.responseCode == BillingClient.BillingResponseCode.OK) processPurchases(purchases)
-            else errorMessage = "Purchases could not be restored. Please try again."
+            else if (userRequested) errorMessage = "Purchases could not be restored. Please try again."
             onFinished?.invoke()
         }
     }
 
-    fun purchase(activity: Activity, plan: PlusPlan) {
-        val details = productDetails ?: run {
-            errorMessage = "Subscriptions are unavailable right now. Please try again shortly."
-            queryProduct()
+    fun availableOffers(): List<PlanOffer> {
+        val candidates = productDetails?.subscriptionOfferDetails.orEmpty().mapNotNull { offer ->
+            val plan = when (offer.basePlanId) {
+                YEARLY_BASE_PLAN_ID -> PlusPlan.YEARLY
+                WEEKLY_BASE_PLAN_ID -> PlusPlan.WEEKLY
+                else -> return@mapNotNull null
+            }
+            if (offer.installmentPlanDetails != null) return@mapNotNull null
+            val phases = offer.pricingPhases.pricingPhaseList.map { phase ->
+                PricePhase(
+                    phase.billingPeriod, phase.formattedPrice, phase.priceAmountMicros,
+                    phase.billingCycleCount,
+                    phase.recurrenceMode == ProductDetails.RecurrenceMode.INFINITE_RECURRING,
+                    phase.priceCurrencyCode,
+                )
+            }
+            OfferCandidate(plan, offer.offerId.orEmpty(), offer.offerToken, phases)
+        }
+        return selectPlanOffers(candidates)
+    }
+
+    fun reloadPlans() {
+        if (loadingPlans || isPurchasing) return
+        if (billingClient.isReady) queryProduct() else start()
+    }
+
+    fun purchase(activity: Activity, offer: PlanOffer) {
+        if (isPurchasing || isPremium) return
+        val details = productDetails
+        if (details == null || offer !in availableOffers()) {
+            errorMessage = "Plans changed. Check the latest price and try again."
+            reloadPlans()
             return
         }
-        val basePlan = if (plan == PlusPlan.YEARLY) YEARLY_BASE_PLAN_ID else MONTHLY_BASE_PLAN_ID
-        val offer = details.subscriptionOfferDetails?.firstOrNull { it.basePlanId == basePlan }
-            ?: run {
-                errorMessage = "That subscription plan is not available for this account."
-                return
-            }
         val productParams = BillingFlowParams.ProductDetailsParams.newBuilder()
             .setProductDetails(details)
-            .setOfferToken(offer.offerToken)
+            .setOfferToken(offer.token)
             .build()
         isPurchasing = true
         errorMessage = null
@@ -111,12 +144,6 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
         }
     }
 
-    fun price(plan: PlusPlan): String? {
-        val basePlan = if (plan == PlusPlan.YEARLY) YEARLY_BASE_PLAN_ID else MONTHLY_BASE_PLAN_ID
-        val offer = productDetails?.subscriptionOfferDetails?.firstOrNull { it.basePlanId == basePlan } ?: return null
-        return offer.pricingPhases.pricingPhaseList.lastOrNull()?.formattedPrice
-    }
-
     override fun onPurchasesUpdated(result: BillingResult, purchases: MutableList<Purchase>?) {
         isPurchasing = false
         when (result.responseCode) {
@@ -127,6 +154,7 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
     }
 
     private fun queryProduct() {
+        loadingPlans = true
         val product = QueryProductDetailsParams.Product.newBuilder()
             .setProductId(PLUS_PRODUCT_ID)
             .setProductType(BillingClient.ProductType.SUBS)
@@ -134,9 +162,15 @@ class BillingManager(context: Context) : PurchasesUpdatedListener {
         billingClient.queryProductDetailsAsync(
             QueryProductDetailsParams.newBuilder().setProductList(listOf(product)).build(),
         ) { result, detailsResult ->
-            productDetails = detailsResult.productDetailsList.firstOrNull()
-            if (result.responseCode != BillingClient.BillingResponseCode.OK || productDetails == null) {
-                errorMessage = "Plans could not be loaded. Check your connection and try again."
+            loadingPlans = false
+            productDetails = detailsResult.productDetailsList.firstOrNull {
+                result.responseCode == BillingClient.BillingResponseCode.OK && it.productId == PLUS_PRODUCT_ID
+            }
+            if (android.util.Log.isLoggable("PinchBilling", android.util.Log.DEBUG)) {
+                android.util.Log.d("PinchBilling", "Query code=${result.responseCode}, plans=${availableOffers().size}, unfetched=${detailsResult.unfetchedProductList.map { it.statusCode }}")
+            }
+            if (result.responseCode != BillingClient.BillingResponseCode.OK || availableOffers().isEmpty()) {
+                errorMessage = "Plans unavailable. Check your Google Play sign-in and connection, then try again."
             } else if (errorMessage?.startsWith("Plans") == true) {
                 errorMessage = null
             }
