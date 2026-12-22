@@ -60,9 +60,11 @@ import com.kabi.sodium.tracker.ui.salty.SaltyParticleLayer
 import com.kabi.sodium.tracker.ui.salty.SaltyReveal
 import com.kabi.sodium.tracker.ui.salty.SaltyTabBar
 import com.kabi.sodium.tracker.ui.salty.SaltyTodayScreen
-import com.kabi.sodium.tracker.ui.nudge.NudgeHost
 import com.kabi.sodium.tracker.ui.salty.applyAdd
 import com.kabi.sodium.tracker.ui.splash.SplashScreen
+import com.google.android.play.core.review.ReviewManagerFactory
+import kotlin.coroutines.resume
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
@@ -77,6 +79,60 @@ fun PinchApp(repository: PinchRepository, billing: BillingManager, openPaywallFr
     val activity = context as? com.kabi.sodium.tracker.MainActivity
     val onboardingVisible = !repository.hasOnboarded || ui.replayOnboarding
 
+    val reviewPrefs = remember(context) {
+        context.getSharedPreferences("pinch", android.content.Context.MODE_PRIVATE)
+    }
+    var previousCount by remember { mutableStateOf(repository.entries.size) }
+    var pendingReview by remember { mutableStateOf(reviewPrefs.getBoolean("reviewPending", false)) }
+
+    fun queueReview() {
+        if (pendingReview || onboardingVisible) return
+        val elapsed = System.currentTimeMillis() - reviewPrefs.getLong("reviewLastAttempt", 0L)
+        if (elapsed < 120L * 86_400_000) return
+        pendingReview = true
+        reviewPrefs.edit().putBoolean("reviewPending", true)
+            .putInt("reviewEligible", reviewPrefs.getInt("reviewEligible", 0) + 1).apply()
+    }
+
+    LaunchedEffect(ui.overlay) {
+        if (ui.overlay != PinchOverlay.Paywall) ui.introOffer = false
+    }
+    LaunchedEffect(repository.entries.size) {
+        val entries = repository.entries
+        if (entries.size > previousCount && entries.size >= 3) {
+            val first = PinchFormat.startOfDay(entries.first().loggedAt)
+            if (entries.any { PinchFormat.startOfDay(it.loggedAt) != first }) queueReview()
+        }
+        previousCount = entries.size
+    }
+    LaunchedEffect(ui.weeklyReviewReady) {
+        if (ui.weeklyReviewReady) {
+            queueReview()
+            ui.weeklyReviewReady = false
+        }
+    }
+
+    val reviewReady = pendingReview && splashDone && !onboardingVisible && ui.tab == PinchTab.TODAY &&
+        ui.overlay == null && ui.plusReason == null && !ui.quickAddOpen && ui.toast == null && repository.entries.isNotEmpty()
+    LaunchedEffect(reviewReady) {
+        if (!reviewReady || activity == null) return@LaunchedEffect
+        delay(2000)
+        if (!activity.hasWindowFocus()) return@LaunchedEffect
+        val manager = ReviewManagerFactory.create(activity)
+        val info = suspendCancellableCoroutine<com.google.android.play.core.review.ReviewInfo?> { continuation ->
+            manager.requestReviewFlow().addOnCompleteListener { request ->
+                continuation.resume(if (request.isSuccessful) request.result else null)
+            }
+        }
+        if (info != null && activity.hasWindowFocus() && !activity.isFinishing) {
+            pendingReview = false
+            reviewPrefs.edit().putBoolean("reviewPending", false)
+                .putInt("reviewAttempts", reviewPrefs.getInt("reviewAttempts", 0) + 1)
+                .putLong("reviewLastAttempt", System.currentTimeMillis()).apply()
+            manager.launchReviewFlow(activity, info)
+        }
+    }
+
     // Keep the OS widget projection current without exposing any widget data
     // until the Store entitlement is active.
     LaunchedEffect(repository.entries.toList(), repository.goal, billing.isPremium) {
@@ -85,7 +141,7 @@ fun PinchApp(repository: PinchRepository, billing: BillingManager, openPaywallFr
 
     LaunchedEffect(openPaywallFromWidget) {
         if (openPaywallFromWidget) {
-            ui.overlay = PinchOverlay.Paywall
+            ui.requirePlus(PlusReason.WIDGET)
             activity?.consumeWidgetPaywallRequest()
         }
     }
@@ -175,7 +231,7 @@ fun PinchApp(repository: PinchRepository, billing: BillingManager, openPaywallFr
                 .then(if (sheetBlur > 0.1f) Modifier.blur(sheetBlur.dp) else Modifier),
         ) { tab ->
             when (tab) {
-                PinchTab.TODAY -> SaltyTodayScreen(repository, ui, engine)
+                PinchTab.TODAY -> SaltyTodayScreen(repository, ui, engine, billing.isPremium)
                 PinchTab.TRENDS -> TrendsScreen(repository, billing, ui)
                 PinchTab.AWARDS -> AwardsScreen(repository)
                 PinchTab.SETTINGS -> SettingsScreen(repository, billing, ui)
@@ -223,7 +279,8 @@ fun PinchApp(repository: PinchRepository, billing: BillingManager, openPaywallFr
                         onPick = { item, source -> quickAdd(repository, ui, engine, item, source, billing.isPremium) },
                         onFullLog = {
                             ui.quickAddOpen = false
-                            ui.overlay = PinchOverlay.Log
+                            if (repository.canLog(ui.selectedDay(), billing.isPremium)) ui.overlay = PinchOverlay.Log
+                            else ui.requirePlus(PlusReason.DAILY)
                         },
                     )
                 }
@@ -240,7 +297,11 @@ fun PinchApp(repository: PinchRepository, billing: BillingManager, openPaywallFr
                 tab = ui.tab,
                 sheetOpen = ui.quickAddOpen,
                 onTab = { ui.tab = it },
-                onFab = { ui.quickAddOpen = !ui.quickAddOpen },
+                onFab = {
+                    if (!ui.quickAddOpen && ui.selectedOffset == 0 && !repository.canLog(PinchFormat.day(0), billing.isPremium)) {
+                        ui.requirePlus(PlusReason.DAILY)
+                    } else ui.quickAddOpen = !ui.quickAddOpen
+                },
             )
         }
 
@@ -248,31 +309,27 @@ fun PinchApp(repository: PinchRepository, billing: BillingManager, openPaywallFr
         // below modal sheets.
         SaltyParticleLayer(engine)
 
-        // The in-app re-ask for notification permission, when the cadence says so.
-        if (!onboardingVisible && ui.tab == PinchTab.TODAY) {
-            NudgeHost(
-                repository = repository,
-                onRequestPermission = { activity?.requestNotificationPermission() },
-                onRemindersChanged = { activity?.refreshReminders() },
-            )
-        }
-
         when (val overlay = ui.overlay) {
             PinchOverlay.Log -> LogSheet(repository, billing, ui)
             is PinchOverlay.Portion -> PortionSheet(repository, billing, ui, overlay)
             is PinchOverlay.QuickLog -> QuickLogSheet(repository, billing, ui, overlay.prefillName)
+            PinchOverlay.ManageShelf -> ManageShelfSheet(repository, billing, ui)
             PinchOverlay.CreateFood -> CreateFoodSheet(repository, billing, ui)
             PinchOverlay.Calendar -> {
                 if (PremiumAccessPolicy.allows(PremiumFeature.HISTORY_CALENDAR, billing.isPremium)) {
                     CalendarSheet(repository, ui)
                 } else {
-                    LaunchedEffect(Unit) { ui.overlay = PinchOverlay.Paywall }
+                    LaunchedEffect(Unit) { ui.overlay = null; ui.requirePlus(PlusReason.CALENDAR) }
                 }
             }
-            PinchOverlay.Nudges -> NudgesSheet(repository, ui)
-            PinchOverlay.Paywall -> PaywallSheet(billing, ui)
+            PinchOverlay.Nudges -> NudgesSheet(repository, ui, billing.isPremium)
+            PinchOverlay.Paywall -> PaywallSheet(billing, ui,
+                if (ui.introOffer) plusRecommendation(repository) else null)
             null -> Unit
         }
+
+        // Keep the previous sheet composed so declining Plus preserves typed food and portions.
+        ui.plusReason?.let { reason -> PaywallSheet(billing, ui, reason = reason) }
 
         AnimatedVisibility(
             visible = ui.toast != null,
@@ -296,7 +353,7 @@ fun PinchApp(repository: PinchRepository, billing: BillingManager, openPaywallFr
             enter = fadeIn(tween(260)),
             exit = fadeOut(tween(300)),
         ) {
-            OnboardingFlow(repository, ui)
+            OnboardingFlow(repository, ui, billing.isPremium)
         }
 
         // The launch splash covers everything until its choreography finishes.
@@ -321,7 +378,7 @@ private fun quickAdd(
     ui.quickAddOpen = false
     val isRemoteFood = item.food?.id?.startsWith(FatSecretService.ID_PREFIX) == true
     if (isRemoteFood && !PremiumAccessPolicy.allows(PremiumFeature.REMOTE_FOOD_LOGGING, isPremium)) {
-        ui.overlay = PinchOverlay.Paywall
+        ui.requirePlus(PlusReason.SEARCH)
         return
     }
     if (ui.tab != PinchTab.TODAY) ui.tab = PinchTab.TODAY
@@ -331,6 +388,7 @@ private fun quickAdd(
     }
 
     val day = PinchFormat.day(0)
+    if (!repository.canLog(day, isPremium)) { ui.requirePlus(PlusReason.DAILY); return }
     val before = repository.goal - repository.totalOn(day)
     engine.spawnFly(source, ui.ringCenter, "+${PinchFormat.mg(item.mg)} mg") {
         applyAdd(repository, ui, engine, item.mg, before, day) {
