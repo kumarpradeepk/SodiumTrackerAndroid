@@ -15,6 +15,7 @@ sealed interface PinchOverlay {
     data object Log : PinchOverlay
     data class Portion(val food: FoodItem, val returnToLog: Boolean = true) : PinchOverlay
     data class QuickLog(val prefillName: String = "") : PinchOverlay
+    data object ManageShelf : PinchOverlay
     data object CreateFood : PinchOverlay
     data object Calendar : PinchOverlay
     data object Nudges : PinchOverlay
@@ -23,7 +24,26 @@ sealed interface PinchOverlay {
 
 data class PinchToast(val title: String, val subtitle: String)
 
+enum class PlusReason(val title: String, val detail: String) {
+    DAILY("Log the rest of your day", "Your first food each day is free. Plus adds unlimited entries so you can see how every meal changes your remaining budget."),
+    SHELF("Keep more foods on your shelf", "One custom food is free. Save more recipes and portions with Plus so you can reuse them without typing."),
+    SEARCH("Find sodium by serving", "Search the nutrition database with Plus. You can still browse the shelf or enter sodium manually."),
+    REMINDERS("Remember your meals", "Choose breakfast, lunch and dinner check-ins with Plus. You decide which reminders to turn on."),
+    CALENDAR("Revisit a day", "Jump to a date with Plus to review your foods and daily total."),
+    TRENDS("See four weeks together", "Compare four weeks of daily totals with Plus. Your weekly view stays free."),
+    EXPORT("Export your food log", "Save a CSV of your daily entries with Plus to share or review later."),
+    WIDGET("Check your budget at a glance", "Put your remaining daily sodium on your home screen with Plus."),
+}
+
 class UiState {
+    var plusReason by mutableStateOf<PlusReason?>(null)
+    fun requirePlus(reason: PlusReason) {
+        quickAddOpen = false
+        plusReason = reason
+    }
+
+    var introOffer by mutableStateOf(false)
+    var weeklyReviewReady by mutableStateOf(false)
     var tab by mutableStateOf(PinchTab.TODAY)
     var selectedOffset by mutableIntStateOf(0)
     var overlay by mutableStateOf<PinchOverlay?>(null)
