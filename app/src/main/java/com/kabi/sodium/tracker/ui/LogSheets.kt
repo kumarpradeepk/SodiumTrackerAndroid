@@ -72,8 +72,10 @@ fun LogSheet(repository: PinchRepository, billing: BillingManager, ui: UiState) 
     val scope = rememberCoroutineScope()
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    LaunchedEffect(query) {
+    LaunchedEffect(query, billing.isPremium) {
         remote = emptyList(); remoteError = false
+        remoteLoading = false
+        if (!billing.isPremium) return@LaunchedEffect
         val searchedQuery = query.trim()
         if (searchedQuery.length < 2) {
             Log.d(FatSecretService.LOG_TAG, "search skipped: query too short (${searchedQuery.length} character(s))")
@@ -110,7 +112,12 @@ fun LogSheet(repository: PinchRepository, billing: BillingManager, ui: UiState) 
     ) {
         Column(Modifier.fillMaxWidth().heightIn(max = 760.dp).padding(horizontal = 20.dp).padding(bottom = 28.dp)) {
             SheetHeader("Log a food") { ui.overlay = null }
-            PinchField(
+            if (!billing.isPremium) {
+                androidx.compose.material3.TextButton(onClick = { ui.requirePlus(PlusReason.SEARCH) }) {
+                    Text("Search foods with Plus", color = p.brand)
+                }
+                Text("One free food per day · Enter sodium or browse below", color = p.ink2, fontSize = 12.sp)
+            } else PinchField(
                 query,
                 { query = it },
                 "SEARCH",
@@ -125,12 +132,12 @@ fun LogSheet(repository: PinchRepository, billing: BillingManager, ui: UiState) 
                 }
                 ActionCard("New food", if (billing.isPremium) "Unlimited shelf" else "${(PremiumAccessPolicy.FREE_CUSTOM_FOOD_LIMIT - repository.customFoods.size).coerceAtLeast(0)} free slots left", Icons.Rounded.Add, Modifier.weight(1f)) {
                     if (PremiumAccessPolicy.allows(PremiumFeature.UNLIMITED_CUSTOM_FOODS, billing.isPremium, repository.customFoods.size)) ui.overlay = PinchOverlay.CreateFood
-                    else ui.overlay = PinchOverlay.Paywall
+                    else ui.requirePlus(PlusReason.SHELF)
                 }
             }
 
             Column(Modifier.padding(top = 10.dp).verticalScroll(rememberScrollState())) {
-                if (query.isBlank()) {
+                if (!billing.isPremium || query.isBlank()) {
                     val favorites = repository.favoriteFoods()
                     if (favorites.isNotEmpty()) FoodSection("FAVORITES", favorites) { food -> repository.recordLookup(); ui.overlay = PinchOverlay.Portion(food) }
                     if (repository.customFoods.isNotEmpty()) FoodSection("YOUR SHELF", repository.customFoods.map { it.asFoodItem() }) { food -> repository.recordLookup(); ui.overlay = PinchOverlay.Portion(food) }
@@ -146,7 +153,7 @@ fun LogSheet(repository: PinchRepository, billing: BillingManager, ui: UiState) 
                             else -> remote.forEach { food ->
                                 RemoteFoodRow(food, billing.isPremium) {
                                     if (!PremiumAccessPolicy.allows(PremiumFeature.REMOTE_FOOD_LOGGING, billing.isPremium)) {
-                                        ui.overlay = PinchOverlay.Paywall
+                                        ui.requirePlus(PlusReason.SEARCH)
                                         return@RemoteFoodRow
                                     }
                                     scope.launch {
@@ -241,7 +248,7 @@ fun PortionSheet(repository: PinchRepository, billing: BillingManager, ui: UiSta
                     Text("Per ${food.serving}, ${PinchFormat.mg(food.mg)} mg sodium", color = p.ink3, fontFamily = PinchBodyFont, fontSize = 12.5.sp)
                 }
                 IconButton(onClick = {
-                    if (!repository.toggleFavorite(food, billing.isPremium)) ui.overlay = PinchOverlay.Paywall
+                    if (!repository.toggleFavorite(food, billing.isPremium)) ui.requirePlus(PlusReason.SHELF)
                 }, modifier = Modifier.background(p.chip, CircleShape)) {
                     Icon(if (favorite) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, PinchLocalization.resolve("Favorite"), tint = p.coral)
                 }
@@ -272,7 +279,7 @@ fun PortionSheet(repository: PinchRepository, billing: BillingManager, ui: UiSta
                 !PremiumAccessPolicy.allows(PremiumFeature.REMOTE_FOOD_LOGGING, billing.isPremium)
             PinchPrimaryButton(if (remoteLocked) "Unlock FatSecret logging" else "Add ${PinchFormat.mg(total)} mg", {
                 if (!repository.logFood(food, servings, meal, ui.selectedDay(), billing.isPremium)) {
-                    ui.overlay = PinchOverlay.Paywall
+                    ui.requirePlus(if (remoteLocked) PlusReason.SEARCH else PlusReason.DAILY)
                     return@PinchPrimaryButton
                 }
                 ui.overlay = null
@@ -322,12 +329,12 @@ fun QuickLogSheet(repository: PinchRepository, billing: BillingManager, ui: UiSt
                 Icon(Icons.Rounded.FavoriteBorder, null, tint = p.coral, modifier = Modifier.size(18.dp))
                 Text("Pin to favorites too", color = p.ink, fontFamily = PinchBodyFont, fontWeight = FontWeight.SemiBold, fontSize = 13.sp, modifier = Modifier.weight(1f).padding(start = 8.dp))
                 PinchSwitch(favorite) { desired ->
-                    if (desired && !PremiumAccessPolicy.allows(PremiumFeature.UNLIMITED_CUSTOM_FOODS, billing.isPremium, repository.customFoods.size)) ui.overlay = PinchOverlay.Paywall
+                    if (desired && !PremiumAccessPolicy.allows(PremiumFeature.UNLIMITED_CUSTOM_FOODS, billing.isPremium, repository.customFoods.size)) ui.requirePlus(PlusReason.SHELF)
                     else favorite = desired
                 }
             }
             PinchPrimaryButton("Log it", {
-                if (!repository.quickLog(name, mg, meal, ui.selectedDay(), favorite, billing.isPremium)) ui.overlay = PinchOverlay.Paywall
+                if (!repository.quickLog(name, mg, meal, ui.selectedDay(), favorite, billing.isPremium)) ui.requirePlus(if (repository.canLog(ui.selectedDay(), billing.isPremium)) PlusReason.SHELF else PlusReason.DAILY)
                 else {
                     ui.overlay = null
                     ui.showToast("${name.trim()}, ${PinchFormat.mg(mg)} mg", if (favorite) "Logged and pinned to favorites." else toastLine(mg))
@@ -372,9 +379,71 @@ fun CreateFoodSheet(repository: PinchRepository, billing: BillingManager, ui: Ui
             }
             PinchPrimaryButton("Add to my shelf", {
                 val food = CustomFood(name = name.trim(), serving = serving.trim().ifBlank { "1 serving" }, mg = mg, calories = calories.toIntOrNull(), carbs = carbs.toIntOrNull(), protein = protein.toIntOrNull(), fat = fat.toIntOrNull())
-                if (!repository.createFood(food, billing.isPremium)) ui.overlay = PinchOverlay.Paywall
+                if (!repository.createFood(food, billing.isPremium)) ui.requirePlus(PlusReason.SHELF)
                 else { ui.overlay = null; ui.showToast("${food.name} is on your shelf", "Search finds it anytime — tap to log it.") }
             }, Modifier.padding(top = 16.dp), enabled = name.trim().isNotEmpty() && mg > 0, height = 52.dp)
         }
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ManageShelfSheet(repository: PinchRepository, billing: BillingManager, ui: UiState) {
+    var name by remember { mutableStateOf("") }
+    var ingredientMenu by remember { mutableStateOf(false) }
+    var ingredients by remember { mutableStateOf(emptyList<FoodItem>()) }
+    var removal by remember { mutableStateOf<CustomFood?>(null) }
+    var message by remember { mutableStateOf("") }
+    ModalBottomSheet(onDismissRequest = { ui.overlay = null }, sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)) {
+        Column(Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            SheetHeader("Food shelf") { ui.overlay = null }
+            if (repository.customFoods.isEmpty()) Text("No saved foods yet.")
+            repository.customFoods.forEachIndexed { index, food ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(food.name, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.TextButton(enabled = index > 0, onClick = { repository.moveShelfFood(index, -1) }) { Text("Up") }
+                    androidx.compose.material3.TextButton(enabled = index < repository.customFoods.lastIndex, onClick = { repository.moveShelfFood(index, 1) }) { Text("Down") }
+                    androidx.compose.material3.TextButton(onClick = { removal = food }) { Text("Remove") }
+                }
+            }
+            SectionKicker("BUILD A FAVORITE MEAL")
+            androidx.compose.material3.OutlinedTextField(name, { name = it }, label = { Text("Meal name") }, singleLine = true)
+            Box {
+                androidx.compose.material3.TextButton(onClick = { ingredientMenu = true }) { Text("Add one serving of an ingredient") }
+                androidx.compose.material3.DropdownMenu(expanded = ingredientMenu, onDismissRequest = { ingredientMenu = false }) {
+                    (com.kabi.sodium.tracker.data.FoodCatalog.items + repository.customFoods.map { it.asFoodItem() }).forEach { food ->
+                        androidx.compose.material3.DropdownMenuItem(
+                            text = { Text(food.name) },
+                            onClick = { ingredients = ingredients + food; ingredientMenu = false },
+                        )
+                    }
+                }
+            }
+            ingredients.forEachIndexed { index, food ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(food.name, modifier = Modifier.weight(1f))
+                    androidx.compose.material3.TextButton(onClick = { ingredients = ingredients.filterIndexed { i, _ -> i != index } }) { Text("Remove") }
+                }
+            }
+            Text("${ingredients.sumOf { it.mg }} mg sodium per meal")
+            PinchPrimaryButton("Save to favorites", {
+                if (repository.saveFavoriteMeal(name, ingredients, billing.isPremium)) {
+                    name = ""; ingredients = emptyList(); message = "Meal saved to favorites."
+                } else {
+                    message = "Your free shelf is full. Pinch Plus includes unlimited saved foods."
+                }
+            }, enabled = name.isNotBlank() && ingredients.size >= 2)
+            if (message.isNotEmpty()) Text(message)
+        }
+    }
+    removal?.let { food ->
+        androidx.compose.material3.AlertDialog(
+            onDismissRequest = { removal = null },
+            title = { Text("Remove ${food.name}?") },
+            text = { Text("Existing logs will keep this food and its sodium amount.") },
+            confirmButton = { androidx.compose.material3.TextButton(onClick = { repository.removeShelfFood(food); removal = null }) { Text("Remove") } },
+            dismissButton = { androidx.compose.material3.TextButton(onClick = { removal = null }) { Text("Cancel") } },
+        )
     }
 }
