@@ -20,6 +20,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountCircle
 import androidx.compose.material.icons.rounded.ChatBubbleOutline
@@ -116,15 +117,16 @@ fun SettingsScreen(repository: PinchRepository, billing: BillingManager, ui: UiS
         SectionKicker("PINCH & NUDGES", Modifier.padding(top = 20.dp, bottom = 8.dp))
         PinchCard(Modifier.fillMaxWidth()) {
             SettingsToggle(Icons.Rounded.ChatBubbleOutline, "Pinch’s chatter", "Little encouragements under the ring", repository.chatty, repository::updateChatty)
-            SettingsToggle(Icons.Rounded.NotificationsNone, "Meal check-ins", "Gentle waves at mealtimes. Never guilt.", repository.notificationsEnabled) { enabled ->
+            SettingsToggle(Icons.Rounded.NotificationsNone, "Meal check-ins", "Choose meal reminders with Plus.", repository.notificationsEnabled) { enabled ->
+                if (enabled && !billing.isPremium) { ui.requirePlus(PlusReason.REMINDERS); return@SettingsToggle }
                 repository.updateNotificationsEnabled(enabled)
                 if (enabled) activity?.requestNotificationPermission()
                 activity?.refreshReminders()
             }
             if (repository.notificationsEnabled) {
-                ReminderRow("Breakfast", "8:00 AM", repository.breakfastReminder) { repository.updateBreakfastReminder(it); activity?.refreshReminders() }
-                ReminderRow("Lunch", "12:30 PM", repository.lunchReminder) { repository.updateLunchReminder(it); activity?.refreshReminders() }
-                ReminderRow("Dinner", "6:30 PM", repository.dinnerReminder) { repository.updateDinnerReminder(it); activity?.refreshReminders() }
+                ReminderRow("Breakfast", "8:00 AM", repository.breakfastReminder) { if (it && !billing.isPremium) ui.requirePlus(PlusReason.REMINDERS) else { repository.updateBreakfastReminder(it); activity?.refreshReminders() } }
+                ReminderRow("Lunch", "12:30 PM", repository.lunchReminder) { if (it && !billing.isPremium) ui.requirePlus(PlusReason.REMINDERS) else { repository.updateLunchReminder(it); activity?.refreshReminders() } }
+                ReminderRow("Dinner", "6:30 PM", repository.dinnerReminder) { if (it && !billing.isPremium) ui.requirePlus(PlusReason.REMINDERS) else { repository.updateDinnerReminder(it); activity?.refreshReminders() } }
                 Row(Modifier.fillMaxWidth().padding(15.dp).background(p.sunk, RoundedCornerShape(14.dp)).padding(12.dp), verticalAlignment = Alignment.Top) {
                     Box(Modifier.size(28.dp).background(p.brand, RoundedCornerShape(8.dp)), contentAlignment = Alignment.Center) { Text("P", color = p.onBrand, fontFamily = PinchDisplayFont, fontWeight = FontWeight.ExtraBold) }
                     Column(Modifier.padding(start = 10.dp)) {
@@ -137,15 +139,26 @@ fun SettingsScreen(repository: PinchRepository, billing: BillingManager, ui: UiS
 
         SectionKicker("DATA & EXTRAS", Modifier.padding(top = 20.dp, bottom = 8.dp))
         PinchCard(Modifier.fillMaxWidth()) {
+            SettingsAction(Icons.Rounded.Star, "Manage food shelf", "Reorder foods or build a favorite meal", null) {
+                ui.overlay = PinchOverlay.ManageShelf
+            }
             SettingsAction(Icons.Rounded.Download, "Export my data", "Every entry, as a CSV", if (!billing.isPremium) "PLUS" else null) {
-                if (!PremiumAccessPolicy.allows(PremiumFeature.CSV_EXPORT, billing.isPremium)) ui.overlay = PinchOverlay.Paywall
+                if (!PremiumAccessPolicy.allows(PremiumFeature.CSV_EXPORT, billing.isPremium)) ui.requirePlus(PlusReason.EXPORT)
                 else shareCsv(context, repository, ui)
             }
             SettingsAction(Icons.Rounded.WorkspacePremium, "Home-screen widget", "A calm glance at today", if (!billing.isPremium) "PLUS" else null) {
                 if (!PremiumAccessPolicy.allows(PremiumFeature.WIDGETS, billing.isPremium)) {
-                    ui.overlay = PinchOverlay.Paywall
+                    ui.requirePlus(PlusReason.WIDGET)
                 } else {
                     ui.showToast("Widget ready", "Add Pinch from your launcher’s widget picker.")
+                }
+            }
+            SettingsAction(androidx.compose.material.icons.Icons.Rounded.WorkspacePremium, "Rate Pinch", "Open Google Play") {
+                val url = android.net.Uri.parse("https://play.google.com/store/apps/details?id=${context.packageName}")
+                try {
+                    context.startActivity(Intent(Intent.ACTION_VIEW, url))
+                } catch (_: android.content.ActivityNotFoundException) {
+                    ui.showToast("Google Play unavailable", "Open the store to rate Pinch.")
                 }
             }
             SettingsAction(Icons.Rounded.PlayArrow, "Replay welcome", "Review the Pinch setup tour") { ui.replayOnboarding = true }
